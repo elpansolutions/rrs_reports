@@ -7,7 +7,7 @@ app_license = "mit"
 
 app_home = "/app/rrs-reports"
 
-app_include_js = "/assets/rrs_reports/js/rrs_reports.js?v=20261206b"
+app_include_js = "/assets/rrs_reports/js/rrs_reports.js?v=20261206c"
 
 add_to_apps_screen = [
 	{

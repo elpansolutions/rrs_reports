@@ -195,38 +195,60 @@
 		};
 	}
 
-	function get_hidden_columns(report_name) {
-		try {
-			let raw = localStorage.getItem("rrs_report_hidden_cols:" + report_name);
-			return raw ? JSON.parse(raw) : [];
-		} catch (e) {
-			return [];
+	function get_report_col_settings(report_name) {
+		let from_db = (window.frappe && frappe.get_user_settings)
+			? frappe.get_user_settings("Report", report_name)
+			: {};
+		if (from_db && (Array.isArray(from_db.rrs_hidden_cols) || Array.isArray(from_db.rrs_added_cols))) {
+			return {
+				hidden: from_db.rrs_hidden_cols || [],
+				added: from_db.rrs_added_cols || [],
+			};
 		}
+		try {
+			let raw_h = localStorage.getItem("rrs_report_hidden_cols:" + report_name);
+			let raw_a = localStorage.getItem("rrs_report_added_cols:" + report_name);
+			return {
+				hidden: raw_h ? JSON.parse(raw_h) : [],
+				added: raw_a ? JSON.parse(raw_a) : [],
+			};
+		} catch (e) {
+			return { hidden: [], added: [] };
+		}
+	}
+
+	function save_report_col_settings(report_name, partial) {
+		let cur = get_report_col_settings(report_name);
+		let next_hidden = partial.hidden !== undefined ? partial.hidden : cur.hidden;
+		let next_added = partial.added !== undefined ? partial.added : cur.added;
+		try {
+			localStorage.setItem("rrs_report_hidden_cols:" + report_name, JSON.stringify(next_hidden || []));
+			localStorage.setItem("rrs_report_added_cols:" + report_name, JSON.stringify(next_added || []));
+		} catch (e) {
+			// ignore storage errors
+		}
+		if (window.frappe && frappe.model && frappe.model.user_settings) {
+			frappe.model.user_settings.save("Report", report_name, {
+				rrs_hidden_cols: next_hidden || [],
+				rrs_added_cols: next_added || [],
+			});
+		}
+	}
+
+	function get_hidden_columns(report_name) {
+		return get_report_col_settings(report_name).hidden;
 	}
 
 	function set_hidden_columns(report_name, hidden) {
-		try {
-			localStorage.setItem("rrs_report_hidden_cols:" + report_name, JSON.stringify(hidden || []));
-		} catch (e) {
-			// ignore storage errors
-		}
+		save_report_col_settings(report_name, { hidden: hidden || [] });
 	}
 
 	function get_added_columns(report_name) {
-		try {
-			let raw = localStorage.getItem("rrs_report_added_cols:" + report_name);
-			return raw ? JSON.parse(raw) : [];
-		} catch (e) {
-			return [];
-		}
+		return get_report_col_settings(report_name).added;
 	}
 
 	function set_added_columns(report_name, cols) {
-		try {
-			localStorage.setItem("rrs_report_added_cols:" + report_name, JSON.stringify(cols || []));
-		} catch (e) {
-			// ignore storage errors
-		}
+		save_report_col_settings(report_name, { added: cols || [] });
 	}
 
 	function restore_added_columns(report) {
@@ -437,6 +459,33 @@
 		}
 		if (frappe.query_report) {
 			add_columns_button(frappe.query_report);
+			let rpt = frappe.query_report;
+			if (rpt.columns && rpt.columns.length && !rpt._rrs_all_columns) {
+				rpt._rrs_all_columns = rpt.columns.slice();
+				let hidden = new Set(get_hidden_columns(rpt.report_name));
+				if (hidden.size) {
+					rpt.columns = rpt.columns.filter(function (col) { return !hidden.has(col.fieldname); });
+					rpt.render_datatable();
+				} else {
+					restore_added_columns(rpt);
+				}
+			}
+		}
+		if (window.frappe && frappe.model && frappe.model.user_settings && !frappe.model.user_settings.Report && !QR._rrs_fetched_us) {
+			QR._rrs_fetched_us = true;
+			frappe.model.user_settings.get("Report").then(function (us) {
+				frappe.model.user_settings.Report = us || {};
+				let rpt = frappe.query_report;
+				if (rpt && rpt.columns && rpt.columns.length) {
+					let all = rpt._rrs_all_columns || rpt.columns;
+					rpt._rrs_all_columns = all.slice();
+					let hidden = new Set(get_hidden_columns(rpt.report_name));
+					if (hidden.size) {
+						rpt.columns = all.filter(function (col) { return !hidden.has(col.fieldname); });
+					}
+					rpt.render_datatable();
+				}
+			});
 		}
 		return true;
 	}
