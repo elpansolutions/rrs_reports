@@ -7,7 +7,14 @@ app_license = "mit"
 
 app_home = "/app/rrs-reports"
 
-app_include_js = "/assets/rrs_reports/js/rrs_reports.js?v=20261206d"
+app_include_js = "/assets/rrs_reports/js/rrs_reports.js?v=20261206e"
+
+before_request = ["rrs_reports.stock_ledger_override.apply_stock_ledger_override"]
+before_job = ["rrs_reports.stock_ledger_override.apply_stock_ledger_override"]
+
+override_whitelisted_methods = {
+	"frappe.desk.query_report.run": "rrs_reports.stock_ledger_override.run_query_report",
+}
 
 add_to_apps_screen = [
 	{

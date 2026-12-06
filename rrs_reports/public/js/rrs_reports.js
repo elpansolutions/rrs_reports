@@ -195,50 +195,11 @@
 		};
 	}
 
-	function get_report_col_settings(report_name) {
-		let from_db = (window.frappe && frappe.get_user_settings)
-			? frappe.get_user_settings("Report", report_name)
-			: {};
-		if (from_db && (Array.isArray(from_db.rrs_hidden_cols) || Array.isArray(from_db.rrs_added_cols) || Array.isArray(from_db.rrs_col_order))) {
-			return {
-				hidden: from_db.rrs_hidden_cols || [],
-				added: from_db.rrs_added_cols || [],
-				order: from_db.rrs_col_order || [],
-			};
+	function get_saved_settings(report) {
+		if (report && report.raw_data && report.raw_data._rrs_col_settings) {
+			return report.raw_data._rrs_col_settings;
 		}
-		try {
-			let raw_h = localStorage.getItem("rrs_report_hidden_cols:" + report_name);
-			let raw_a = localStorage.getItem("rrs_report_added_cols:" + report_name);
-			let raw_o = localStorage.getItem("rrs_report_col_order:" + report_name);
-			return {
-				hidden: raw_h ? JSON.parse(raw_h) : [],
-				added: raw_a ? JSON.parse(raw_a) : [],
-				order: raw_o ? JSON.parse(raw_o) : [],
-			};
-		} catch (e) {
-			return { hidden: [], added: [], order: [] };
-		}
-	}
-
-	function save_report_col_settings(report_name, partial) {
-		let cur = get_report_col_settings(report_name);
-		let next_hidden = partial.hidden !== undefined ? partial.hidden : cur.hidden;
-		let next_added = partial.added !== undefined ? partial.added : cur.added;
-		let next_order = partial.order !== undefined ? partial.order : cur.order;
-		try {
-			localStorage.setItem("rrs_report_hidden_cols:" + report_name, JSON.stringify(next_hidden || []));
-			localStorage.setItem("rrs_report_added_cols:" + report_name, JSON.stringify(next_added || []));
-			localStorage.setItem("rrs_report_col_order:" + report_name, JSON.stringify(next_order || []));
-		} catch (e) {
-			// ignore storage errors
-		}
-		if (window.frappe && frappe.model && frappe.model.user_settings) {
-			frappe.model.user_settings.save("Report", report_name, {
-				rrs_hidden_cols: next_hidden || [],
-				rrs_added_cols: next_added || [],
-				rrs_col_order: next_order || [],
-			});
-		}
+		return {};
 	}
 
 	function apply_col_order(columns, order) {
@@ -254,109 +215,34 @@
 		});
 	}
 
-	function get_hidden_columns(report_name) {
-		return get_report_col_settings(report_name).hidden;
-	}
-
-	function set_hidden_columns(report_name, hidden) {
-		save_report_col_settings(report_name, { hidden: hidden || [] });
-	}
-
-	function get_added_columns(report_name) {
-		return get_report_col_settings(report_name).added;
-	}
-
-	function set_added_columns(report_name, cols) {
-		save_report_col_settings(report_name, { added: cols || [] });
-	}
-
-	function restore_added_columns(report) {
-		if (!report || !report.data || !report.data.length || report._rrs_restoring_cols) return;
-		let saved = get_added_columns(report.report_name);
-		if (!saved.length) return;
-
-		let existing = new Set((report.columns || []).map(function (c) { return c.fieldname; }));
-		let pending = saved.filter(function (s) { return s && s.col_fieldname && !existing.has(s.col_fieldname); });
-		if (!pending.length) return;
-
-		report._rrs_restoring_cols = true;
-		let promises = pending.map(function (spec) {
-			let names = new Set();
-			report.data.forEach(function (row) {
-				if (row && row[spec.link_fieldname]) {
-					if (!spec.dynamic_doctype || row[spec.dynamic_link_field] === spec.doctype) {
-						names.add(row[spec.link_fieldname]);
-					}
-				}
-			});
-			if (!names.size) return Promise.resolve();
-
-			return frappe.call({
-				method: "frappe.desk.query_report.get_data_for_custom_field",
-				args: {
-					field: spec.field,
-					doctype: spec.doctype,
-					names: Array.from(names),
-				},
-			}).then(function (r) {
-				let custom_data = (r && r.message) || {};
-				let col_def = {
-					fieldname: spec.col_fieldname,
-					fieldtype: spec.fieldtype || "Data",
-					label: spec.label || spec.field,
-					options: spec.options,
-					width: 100,
-					is_custom_column: true,
-				};
-				let prepared_col = report._rrs_orig_prepare_columns
-					? report._rrs_orig_prepare_columns([col_def])[0]
-					: col_def;
-
-				if (!report.columns.some(function (c) { return c.fieldname === spec.col_fieldname; })) {
-					let idx = report.columns.findIndex(function (c) { return c.fieldname === spec.insert_after; });
-					if (idx >= 0) {
-						report.columns.splice(idx + 1, 0, prepared_col);
-					} else {
-						report.columns.push(prepared_col);
-					}
-					if (report._rrs_all_columns && !report._rrs_all_columns.some(function (c) { return c.fieldname === spec.col_fieldname; })) {
-						report._rrs_all_columns.push(prepared_col);
-					}
-				}
-				report.data.forEach(function (row) {
-					if (row && row[spec.link_fieldname] != null) {
-						if (!spec.dynamic_doctype || row[spec.dynamic_link_field] === spec.doctype) {
-							row[spec.col_fieldname] = custom_data[row[spec.link_fieldname]];
-						}
-					}
-				});
-			});
-		});
-
-		Promise.all(promises).finally(function () {
-			report._rrs_restoring_cols = false;
-			let settings = get_report_col_settings(report.report_name);
-			if (settings.order && settings.order.length) {
-				if (report._rrs_all_columns) {
-					report._rrs_all_columns = apply_col_order(report._rrs_all_columns, settings.order);
-				}
-				report.columns = apply_col_order(report.columns, settings.order);
-			}
-			if (report._rrs_orig_render_datatable) {
-				report._rrs_orig_render_datatable.call(report);
-			}
+	function save_settings_to_server(report, settings) {
+		if (!report || !report.report_name) return;
+		if (report.raw_data) {
+			report.raw_data._rrs_col_settings = settings;
+		}
+		frappe.call({
+			method: "rrs_reports.stock_ledger_override.save_report_columns",
+			args: {
+				report_name: report.report_name,
+				hidden: JSON.stringify(settings.hidden || []),
+				order: JSON.stringify(settings.order || []),
+				added: JSON.stringify(settings.added || []),
+			},
 		});
 	}
 
 	function open_column_visibility_dialog(report) {
-		let settings = get_report_col_settings(report.report_name);
-		let all_cols = apply_col_order(report._rrs_all_columns || report.columns || [], settings.order);
-		all_cols = all_cols.filter(function (col) { return col && col.fieldname; });
+		let settings = get_saved_settings(report);
+		let all_cols = (report.columns || []).filter(function (col) {
+			return col && col.fieldname;
+		});
 		if (!all_cols.length) {
 			frappe.msgprint(__("Run the report first to configure columns."));
 			return;
 		}
-		let hidden = new Set(settings.hidden || []);
+		if (settings.order && settings.order.length) {
+			all_cols = apply_col_order(all_cols, settings.order);
+		}
 		let add_col_item = (report.menu_items || []).find(function (m) {
 			return m && m.label === __("Add Column");
 		});
@@ -390,19 +276,22 @@
 				let added = (settings.added || []).filter(function (s) {
 					return !unchecked.has(s.col_fieldname);
 				});
-				save_report_col_settings(report.report_name, {
+				let next_settings = {
+					configured: true,
 					hidden: new_hidden,
-					added: added,
 					order: new_order,
-				});
+					added: added,
+				};
 
-				let ordered_all = apply_col_order(all_cols, new_order);
-				report._rrs_all_columns = ordered_all;
 				let hidden_set = new Set(new_hidden);
-				report.columns = ordered_all.filter(function (col) {
-					return !hidden_set.has(col.fieldname);
+				report.columns = apply_col_order(report.columns || [], new_order).map(function (col) {
+					if (col && col.fieldname) {
+						col.hidden = hidden_set.has(col.fieldname) ? 1 : 0;
+					}
+					return col;
 				});
 				report.render_datatable();
+				save_settings_to_server(report, next_settings);
 				d.hide();
 			},
 			secondary_action_label: add_col_item ? __("Add Column") : undefined,
@@ -416,7 +305,7 @@
 		let $ul = $('<div class="rrs-col-list" style="max-height: 420px; overflow-y: auto;"></div>');
 		all_cols.forEach(function (col) {
 			let label = frappe.utils.escape_html(__(col.label || col.fieldname));
-			let checked = hidden.has(col.fieldname) ? "" : "checked";
+			let checked = col.hidden ? "" : "checked";
 			let $row = $(`
 				<div class="rrs-col-item" draggable="true" data-fieldname="${frappe.utils.escape_html(col.fieldname)}"
 					style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border:1px solid var(--border-color);border-radius:6px;margin-bottom:6px;background:var(--fg-color);cursor:grab;">
@@ -491,10 +380,8 @@
 
 			let orig_render = QR.prototype.render_datatable;
 			QR.prototype.render_datatable = function () {
-				this._rrs_orig_render_datatable = orig_render;
 				let res = orig_render.apply(this, arguments);
 				add_columns_button(this);
-				restore_added_columns(this);
 				return res;
 			};
 
@@ -505,22 +392,6 @@
 				return res;
 			};
 
-			let orig_prepare_columns = QR.prototype.prepare_columns;
-			QR.prototype.prepare_columns = function (columns) {
-				this._rrs_orig_prepare_columns = orig_prepare_columns;
-				let prepared = orig_prepare_columns.apply(this, arguments);
-				let settings = get_report_col_settings(this.report_name);
-				if (settings.order && settings.order.length) {
-					prepared = apply_col_order(prepared, settings.order);
-				}
-				this._rrs_all_columns = prepared;
-				let hidden = new Set(settings.hidden || []);
-				if (!hidden.size) return prepared;
-				return prepared.filter(function (col) {
-					return !hidden.has(col.fieldname);
-				});
-			};
-
 			let orig_add_custom_column = QR.prototype.add_custom_column;
 			if (orig_add_custom_column) {
 				QR.prototype.add_custom_column = function (custom_column, custom_data, new_column_data, insert_after_index) {
@@ -528,7 +399,8 @@
 					try {
 						let col_meta = Array.isArray(custom_column) ? custom_column[0] : custom_column;
 						if (col_meta && new_column_data && this.report_name) {
-							let added = get_added_columns(this.report_name);
+							let cur = get_saved_settings(this);
+							let added = (cur.added || []).slice();
 							if (!added.some(function (s) { return s.col_fieldname === col_meta.fieldname; })) {
 								added.push({
 									doctype: new_column_data.doctype,
@@ -540,11 +412,15 @@
 									insert_after: new_column_data.insert_after,
 									col_fieldname: col_meta.fieldname,
 								});
-								set_added_columns(this.report_name, added);
 							}
-							if (this._rrs_all_columns && !this._rrs_all_columns.some(function (c) { return c.fieldname === col_meta.fieldname; })) {
-								this._rrs_all_columns.push(col_meta);
-							}
+							let order = (this.columns || []).map(function (c) { return c.fieldname; }).filter(Boolean);
+							let hidden = cur.hidden || (this.columns || []).filter(function (c) { return c && c.hidden; }).map(function (c) { return c.fieldname; });
+							save_settings_to_server(this, {
+								configured: true,
+								hidden: hidden,
+								order: order,
+								added: added,
+							});
 						}
 					} catch (e) {
 						// ignore persistence errors
@@ -555,34 +431,6 @@
 		}
 		if (frappe.query_report) {
 			add_columns_button(frappe.query_report);
-			let rpt = frappe.query_report;
-			if (rpt.columns && rpt.columns.length && !rpt._rrs_all_columns) {
-				let settings = get_report_col_settings(rpt.report_name);
-				let ordered = apply_col_order(rpt.columns, settings.order);
-				rpt._rrs_all_columns = ordered.slice();
-				let hidden = new Set(settings.hidden || []);
-				if (hidden.size || (settings.order && settings.order.length)) {
-					rpt.columns = ordered.filter(function (col) { return !hidden.has(col.fieldname); });
-					rpt.render_datatable();
-				} else {
-					restore_added_columns(rpt);
-				}
-			}
-		}
-		if (window.frappe && frappe.model && frappe.model.user_settings && !frappe.model.user_settings.Report && !QR._rrs_fetched_us) {
-			QR._rrs_fetched_us = true;
-			frappe.model.user_settings.get("Report").then(function (us) {
-				frappe.model.user_settings.Report = us || {};
-				let rpt = frappe.query_report;
-				if (rpt && rpt.columns && rpt.columns.length) {
-					let settings = get_report_col_settings(rpt.report_name);
-					let all = apply_col_order(rpt._rrs_all_columns || rpt.columns, settings.order);
-					rpt._rrs_all_columns = all.slice();
-					let hidden = new Set(settings.hidden || []);
-					rpt.columns = all.filter(function (col) { return !hidden.has(col.fieldname); });
-					rpt.render_datatable();
-				}
-			});
 		}
 		return true;
 	}
@@ -602,4 +450,4 @@
 	$(document).on("page-change", function () {
 		wait_and_patch_query_report();
 	});
-		}) ();
+})();
