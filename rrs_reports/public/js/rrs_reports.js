@@ -194,4 +194,266 @@
 			enhance_multiselect_control(this);
 		};
 	}
-})();
+
+	function get_hidden_columns(report_name) {
+		try {
+			let raw = localStorage.getItem("rrs_report_hidden_cols:" + report_name);
+			return raw ? JSON.parse(raw) : [];
+		} catch (e) {
+			return [];
+		}
+	}
+
+	function set_hidden_columns(report_name, hidden) {
+		try {
+			localStorage.setItem("rrs_report_hidden_cols:" + report_name, JSON.stringify(hidden || []));
+		} catch (e) {
+			// ignore storage errors
+		}
+	}
+
+	function get_added_columns(report_name) {
+		try {
+			let raw = localStorage.getItem("rrs_report_added_cols:" + report_name);
+			return raw ? JSON.parse(raw) : [];
+		} catch (e) {
+			return [];
+		}
+	}
+
+	function set_added_columns(report_name, cols) {
+		try {
+			localStorage.setItem("rrs_report_added_cols:" + report_name, JSON.stringify(cols || []));
+		} catch (e) {
+			// ignore storage errors
+		}
+	}
+
+	function restore_added_columns(report) {
+		if (!report || !report.data || !report.data.length || report._rrs_restoring_cols) return;
+		let saved = get_added_columns(report.report_name);
+		if (!saved.length) return;
+
+		let existing = new Set((report.columns || []).map(function (c) { return c.fieldname; }));
+		let pending = saved.filter(function (s) { return s && s.col_fieldname && !existing.has(s.col_fieldname); });
+		if (!pending.length) return;
+
+		report._rrs_restoring_cols = true;
+		let promises = pending.map(function (spec) {
+			let names = new Set();
+			report.data.forEach(function (row) {
+				if (row && row[spec.link_fieldname]) {
+					if (!spec.dynamic_doctype || row[spec.dynamic_link_field] === spec.doctype) {
+						names.add(row[spec.link_fieldname]);
+					}
+				}
+			});
+			if (!names.size) return Promise.resolve();
+
+			return frappe.call({
+				method: "frappe.desk.query_report.get_data_for_custom_field",
+				args: {
+					field: spec.field,
+					doctype: spec.doctype,
+					names: Array.from(names),
+				},
+			}).then(function (r) {
+				let custom_data = (r && r.message) || {};
+				let col_def = {
+					fieldname: spec.col_fieldname,
+					fieldtype: spec.fieldtype || "Data",
+					label: spec.label || spec.field,
+					options: spec.options,
+					width: 100,
+					is_custom_column: true,
+				};
+				let prepared_col = report._rrs_orig_prepare_columns
+					? report._rrs_orig_prepare_columns([col_def])[0]
+					: col_def;
+
+				if (!report.columns.some(function (c) { return c.fieldname === spec.col_fieldname; })) {
+					let idx = report.columns.findIndex(function (c) { return c.fieldname === spec.insert_after; });
+					if (idx >= 0) {
+						report.columns.splice(idx + 1, 0, prepared_col);
+					} else {
+						report.columns.push(prepared_col);
+					}
+					if (report._rrs_all_columns && !report._rrs_all_columns.some(function (c) { return c.fieldname === spec.col_fieldname; })) {
+						report._rrs_all_columns.push(prepared_col);
+					}
+				}
+				report.data.forEach(function (row) {
+					if (row && row[spec.link_fieldname] != null) {
+						if (!spec.dynamic_doctype || row[spec.dynamic_link_field] === spec.doctype) {
+							row[spec.col_fieldname] = custom_data[row[spec.link_fieldname]];
+						}
+					}
+				});
+			});
+		});
+
+		Promise.all(promises).finally(function () {
+			report._rrs_restoring_cols = false;
+			if (report._rrs_orig_render_datatable) {
+				report._rrs_orig_render_datatable.call(report);
+			}
+		});
+	}
+
+	function open_column_visibility_dialog(report) {
+		let all_cols = report._rrs_all_columns || report.columns || [];
+		if (!all_cols.length) {
+			frappe.msgprint(__("Run the report first to configure columns."));
+			return;
+		}
+		let hidden = new Set(get_hidden_columns(report.report_name));
+		let fields = all_cols
+			.filter(function (col) { return col && col.fieldname; })
+			.map(function (col) {
+				return {
+					fieldtype: "Check",
+					fieldname: "col__" + col.fieldname,
+					label: __(col.label || col.fieldname),
+					default: hidden.has(col.fieldname) ? 0 : 1,
+				};
+			});
+
+		let add_col_item = (report.menu_items || []).find(function (m) {
+			return m && m.label === __("Add Column");
+		});
+
+		let d = new frappe.ui.Dialog({
+			title: __("Visible Columns"),
+			fields: fields,
+			primary_action_label: __("Save"),
+			primary_action: function (values) {
+				let new_hidden = [];
+				let unchecked = new Set();
+				all_cols.forEach(function (col) {
+					if (col && col.fieldname && !values["col__" + col.fieldname]) {
+						new_hidden.push(col.fieldname);
+						unchecked.add(col.fieldname);
+					}
+				});
+				set_hidden_columns(report.report_name, new_hidden);
+				let added = get_added_columns(report.report_name).filter(function (s) {
+					return !unchecked.has(s.col_fieldname);
+				});
+				set_added_columns(report.report_name, added);
+
+				let hidden_set = new Set(new_hidden);
+				report.columns = all_cols.filter(function (col) {
+					return !hidden_set.has(col.fieldname);
+				});
+				report.render_datatable();
+				d.hide();
+			},
+			secondary_action_label: add_col_item ? __("Add Column") : undefined,
+			secondary_action: add_col_item ? function () {
+				d.hide();
+				add_col_item.action();
+			} : undefined,
+		});
+		d.show();
+	}
+
+	function add_columns_button(report) {
+		if (!report || !report.page || !report.page.add_inner_button) return;
+		if ($(report.page.wrapper).find(".rrs-columns-btn").length) return;
+		let $btn = report.page.add_inner_button(__("Columns"), function () {
+			open_column_visibility_dialog(report);
+		});
+		if ($btn && $btn.length) {
+			$btn.addClass("rrs-columns-btn");
+			$btn.prepend(frappe.utils.icon("setting-gear", "sm") + " ");
+		}
+	}
+
+	function patch_query_report() {
+		if (!(window.frappe && frappe.views && frappe.views.QueryReport)) return false;
+		let QR = frappe.views.QueryReport;
+		if (!QR.prototype._rrs_col_patched) {
+			QR.prototype._rrs_col_patched = true;
+
+			let orig_render = QR.prototype.render_datatable;
+			QR.prototype.render_datatable = function () {
+				this._rrs_orig_render_datatable = orig_render;
+				let res = orig_render.apply(this, arguments);
+				add_columns_button(this);
+				restore_added_columns(this);
+				return res;
+			};
+
+			let orig_refresh = QR.prototype.refresh;
+			QR.prototype.refresh = function () {
+				let res = orig_refresh.apply(this, arguments);
+				add_columns_button(this);
+				return res;
+			};
+
+			let orig_prepare_columns = QR.prototype.prepare_columns;
+			QR.prototype.prepare_columns = function (columns) {
+				this._rrs_orig_prepare_columns = orig_prepare_columns;
+				let prepared = orig_prepare_columns.apply(this, arguments);
+				this._rrs_all_columns = prepared;
+				let hidden = new Set(get_hidden_columns(this.report_name));
+				if (!hidden.size) return prepared;
+				return prepared.filter(function (col) {
+					return !hidden.has(col.fieldname);
+				});
+			};
+
+			let orig_add_custom_column = QR.prototype.add_custom_column;
+			if (orig_add_custom_column) {
+				QR.prototype.add_custom_column = function (custom_column, custom_data, new_column_data, insert_after_index) {
+					let res = orig_add_custom_column.apply(this, arguments);
+					try {
+						let col_meta = Array.isArray(custom_column) ? custom_column[0] : custom_column;
+						if (col_meta && new_column_data && this.report_name) {
+							let added = get_added_columns(this.report_name);
+							if (!added.some(function (s) { return s.col_fieldname === col_meta.fieldname; })) {
+								added.push({
+									doctype: new_column_data.doctype,
+									link_fieldname: new_column_data.fieldname,
+									field: new_column_data.field,
+									label: col_meta.label,
+									fieldtype: col_meta.fieldtype,
+									options: col_meta.options,
+									insert_after: new_column_data.insert_after,
+									col_fieldname: col_meta.fieldname,
+								});
+								set_added_columns(this.report_name, added);
+							}
+							if (this._rrs_all_columns && !this._rrs_all_columns.some(function (c) { return c.fieldname === col_meta.fieldname; })) {
+								this._rrs_all_columns.push(col_meta);
+							}
+						}
+					} catch (e) {
+						// ignore persistence errors
+					}
+					return res;
+				};
+			}
+		}
+		if (frappe.query_report) {
+			add_columns_button(frappe.query_report);
+		}
+		return true;
+	}
+
+	function wait_and_patch_query_report() {
+		if (patch_query_report()) return;
+		let attempts = 0;
+		let timer = setInterval(function () {
+			attempts += 1;
+			if (patch_query_report() || attempts >= 150) {
+				clearInterval(timer);
+			}
+		}, 100);
+	}
+
+	wait_and_patch_query_report();
+	$(document).on("page-change", function () {
+		wait_and_patch_query_report();
+	});
+		}) ();
