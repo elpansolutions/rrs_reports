@@ -186,7 +186,7 @@ def get_customer_data(filters):
 		values["customer"] = tuple(customer_list)
 
 	if filters.get("territory"):
-		inv_conditions.append("(si.territory = %(territory)s OR c.territory = %(territory)s)")
+		inv_conditions.append("COALESCE(NULLIF(c.territory, ''), si.territory) = %(territory)s")
 		values["territory"] = filters.get("territory")
 
 	inv_conditions.append("si.posting_date <= %(as_on_date)s")
@@ -202,7 +202,7 @@ def get_customer_data(filters):
 			si.customer,
 			si.customer_name,
 			si.customer_address,
-			COALESCE(NULLIF(si.territory, ''), c.territory) as territory,
+			COALESCE(NULLIF(c.territory, ''), si.territory) as territory,
 			si.grand_total as invoiced_amount,
 			si.outstanding_amount,
 			si.is_return,
@@ -231,6 +231,8 @@ def get_customer_data(filters):
 			adv_conditions.append("pe.company = %(company)s")
 		if customer_list:
 			adv_conditions.append("pe.party IN %(customer)s")
+		if filters.get("territory"):
+			adv_conditions.append("c.territory = %(territory)s")
 
 		adv_where = " AND ".join(adv_conditions)
 		advances = frappe.db.sql(
@@ -242,7 +244,7 @@ def get_customer_data(filters):
 				pe.party as customer,
 				pe.party_name as customer_name,
 				pe.unallocated_amount,
-				COALESCE(c.territory, 'General') as territory,
+				COALESCE(NULLIF(c.territory, ''), 'General') as territory,
 				c.mobile_no,
 				c.customer_primary_address as customer_address
 			FROM `tabPayment Entry` pe

@@ -638,7 +638,7 @@ def get_data(filters):
 		values["customer"] = tuple(customer_list)
 
 	if filters.get("territory"):
-		conditions.append("si.territory = %(territory)s")
+		conditions.append("COALESCE(NULLIF(c.territory, ''), si.territory) = %(territory)s")
 		values["territory"] = filters.get("territory")
 
 	if filters.get("customer_group"):
@@ -786,7 +786,7 @@ def get_data(filters):
 			si.customer,
 			si.customer_name,
 			si.customer_address,
-			si.territory,
+			COALESCE(NULLIF(c.territory, ''), si.territory) as territory,
 			si.place_of_supply,
 			si.additional_discount_percentage,
 			si.grand_total,
@@ -807,6 +807,7 @@ def get_data(filters):
 			si.custom_doctor_name,
 			si.custom_patient_name
 		FROM `tabSales Invoice` si
+		LEFT JOIN `tabCustomer` c ON c.name = si.customer
 		WHERE {where_clause}
 		ORDER BY si.posting_date ASC, si.name ASC
 	""",
